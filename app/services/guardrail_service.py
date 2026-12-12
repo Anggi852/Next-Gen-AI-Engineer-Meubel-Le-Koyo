@@ -1,6 +1,6 @@
 
 import re
-from typing import Tuple
+from typing import Any, Dict, Sequence, Tuple
 
 
 class GuardrailService:
@@ -52,9 +52,16 @@ class GuardrailService:
     ]
 
     GREETING_PATTERNS = [
-        r'^(halo|hai|hello|assalamualaikum|salam)[!.? ]*$',
-        r'^(selamat\s+(pagi|siang|sore|malam))[!.? ]*$',
-        r'^(apa\s+kabar|gimana\s+kabar)[!.? ]*$',
+        r'^(?:h+a+l+o+|h+a+i+|h+e+l+o+|h+i+|h+e+y+|p+|t+e+s+t?)(?:[\s,]+(?:kak|kakak|min|admin|mas|mbak|pak|bu|bang|bg|bro|sis))?[!.?,\s]*$',
+        r'^(?:ass?alam+u?\'?\s*alaikum(?:\s+wr\.?\s*wb\.?)?|salam)(?:[\s,]+(?:kak|kakak|min|admin|mas|mbak|pak|bu|bang|bg))?[!.?,\s]*$',
+        r'^(?:permisi+|punten)(?:[\s,]+(?:kak|kakak|min|admin|mas|mbak|pak|bu|bang|bg))?[!.?,\s]*$',
+        r'^(?:(?:selamat\s+)?(?:pagi+|siang+|sore+|malam+))(?:[\s,]+(?:kak|kakak|min|admin|mas|mbak|pak|bu|bang|bg))?[!.?,\s]*$',
+        r'^(?:apa\s+kabar|gimana\s+kabar)(?:nya)?(?:[\s,]+(?:kak|kakak|min|admin|mas|mbak|pak|bu|bang|bg))?[!.?,\s]*$',
+    ]
+
+    ACKNOWLEDGMENT_PATTERNS = [
+        r'^(?:(?:terima\s*kasih|makasih+|trims|thanks|thank\s*you)(?:[\s,]+(?:banyak|ya+|yaa+|banget|kak|mas|mbak|min|admin))*)[!.?,\s]*$',
+        r'^(?:(?:o+k+e+|o+k+|siap+|baik+|sip+|paham+|mengerti+|mantap+|noted)(?:[\s,]+(?:siap+|baik+|sip+|paham+|terima\s*kasih|makasih+|ya+|yaa+|kak|mas|mbak|min|admin))*)[!.?,\s]*$',
     ]
 
     def is_hard_out_of_scope(self, text: str) -> bool:
@@ -70,6 +77,24 @@ class GuardrailService:
             re.search(pattern, lower_text)
             for pattern in self.GREETING_PATTERNS
         )
+
+    def is_acknowledgment(self, text: str) -> bool:
+        lower_text = text.lower().strip()
+        return any(
+            re.search(pattern, lower_text)
+            for pattern in self.ACKNOWLEDGMENT_PATTERNS
+        )
+
+    def infer_history_intent(self, history: Sequence[Dict[str, Any]]) -> str:
+        for msg in reversed(history):
+            role = msg.get("role") if isinstance(msg, dict) else getattr(msg, "role", "")
+            content = msg.get("content", "") if isinstance(msg, dict) else getattr(msg, "content", "")
+            if role != "user" or not content:
+                continue
+            intent, is_oos = self.classify_intent(content)
+            if not is_oos:
+                return intent
+        return "tanya_produk"
 
     def is_contact_question(self, text: str) -> bool:
         lower_text = text.lower().strip()

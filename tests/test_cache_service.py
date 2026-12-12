@@ -76,7 +76,7 @@ def test_chat_endpoint_does_not_reuse_cache_across_different_history():
         {"role": "assistant", "content": "Baik, kami melayani lemari custom plafon."},
     ]
 
-    def fake_generate(prompt, retrieved_sources, chat_history=None):
+    def fake_generate(prompt, retrieved_sources, chat_history=None, **kwargs):
         history_text = " ".join(m["content"] for m in (chat_history or []))
         if "custom plafon" in history_text:
             return "Untuk lemari custom plafon estimasinya 30-45 hari kerja."

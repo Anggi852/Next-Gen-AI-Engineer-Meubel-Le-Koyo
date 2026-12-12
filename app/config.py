@@ -16,8 +16,8 @@ class Settings(BaseSettings):
 
     # Gemini LLM (Level 1 Primary)
     gemini_api_key: str = Field(default="", validation_alias="GEMINI_API_KEY")
-    gemini_model: str = "gemini-flash-lite-latest"
-    gemini_fallback_model: str = "gemini-3.5-flash-lite"
+    gemini_model: str = "gemini-3.5-flash-lite"
+    gemini_fallback_model: str = "gemini-3.1-flash-lite"
     gemini_timeout_seconds: float = 2.5
     gemini_fallback_timeout_seconds: float = 1.0
 

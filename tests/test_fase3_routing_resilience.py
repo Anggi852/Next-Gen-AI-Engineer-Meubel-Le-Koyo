@@ -32,7 +32,7 @@ class TestFase3IntentRouting:
         assert 0.0 <= conf <= 1.0
 
     def test_hard_out_of_scope_guardrail_precedence(self):
-        """Hard guardrail must intercept before ML classification."""
+        """Hard guardrail must intercept before ML classification and refuse contextually."""
         query = "Siapa presiden Indonesia saat ini?"
         assert guardrail_service.is_hard_out_of_scope(query) is True
 
@@ -40,7 +40,8 @@ class TestFase3IntentRouting:
         res = rag_service.process_chat(req)
         assert res.is_out_of_scope is True
         assert res.intent == "out_of_scope"
-        assert res.reply == OUT_OF_SCOPE_RESPONSE
+        assert "Meubel Le' Koyo" in res.reply
+        assert "presiden" in res.reply.lower()
 
     def test_svm_high_confidence_routing(self):
         """High confidence SVM prediction should determine intent."""
@@ -182,8 +183,9 @@ class TestFase3GeminiResilienceAndFallbacks:
 
         svc._client.models.generate_content.side_effect = mock_model.generate_content
         result = svc.generate_chat_response("Pertanyaan user", mock_sources)
-        assert "Berdasarkan informasi database kami tentang Bahan Baku & Asal Kayu:" in result
+        assert "Bahan Baku & Asal Kayu" in result
         assert "kayu jati dan mahoni pilihan dari Jepara" in result
+        assert "database" not in result.lower()
 
     def test_fallback_level_3_on_both_models_deadline_timeout(self, mock_sources):
         """When both primary and secondary models time out, gracefully degrade to Level 3 synthesis."""
@@ -197,7 +199,9 @@ class TestFase3GeminiResilienceAndFallbacks:
 
         svc._client.models.generate_content.side_effect = mock_model.generate_content
         result = svc.generate_chat_response("Pertanyaan user", mock_sources)
-        assert "Berdasarkan informasi database kami tentang" in result
+        assert "Bahan Baku & Asal Kayu" in result
+        assert "kayu jati dan mahoni pilihan dari Jepara" in result
+        assert "database" not in result.lower()
 
     def test_fallback_rate_limit_response_when_no_sources(self):
         """When LLM fails and no sources retrieved, returns polite rate limit fallback."""
