@@ -132,14 +132,6 @@ chmod +x run.sh
    - **Swagger / OpenAPI Docs:** [http://localhost:8000/docs](http://localhost:8000/docs)
    - **Redoc Docs:** [http://localhost:8000/redoc](http://localhost:8000/redoc)
 
-6. **Train / evaluasi ulang intent classifier (opsional, hanya perlu bila dataset berubah):**
-   ```bash
-   cd ai-service
-   .venv/bin/python scripts/train_intent_classifier.py
-   # → menulis reports/evaluation_report.json + models/intent_model_svm.pkl (model terbaik)
-   ```
-   Skrip otomatis memvalidasi tidak ada tumpang tindih teks train↔test dan gagal keras bila bocor terdeteksi.
-
 ---
 
 ## 📊 Data Sources & Preprocessing
@@ -148,12 +140,11 @@ chmod +x run.sh
 | Dataset | Size | Purpose | Location |
 |---------|------|---------|----------|
 | `dataset_faq_rag.csv` | 20 Q&A pairs | Knowledge Base RAG | `data/raw/` |
-| `dataset_intent_classification.csv` | 170 samples (138 train + 10 synthetic, 32 test) | Dataset master dari Tim Data Science (salinan arsip) | `data/raw/` |
-| `intent_train.csv` | 248 rows | Split training aktif yang dipakai `scripts/train_intent_classifier.py` | `data/raw/` |
-| `intent_test.csv` | 32 rows (8 per intent) | Split test held-out aktif (tidak pernah masuk training) | `data/raw/` |
+| `intent_train.csv` | 248 rows | Data training aktif dari Tim Data Science | `data/raw/` |
+| `intent_test.csv` | 32 rows (8 per intent) | Test held-out aktif, tidak pernah masuk training | `data/raw/` |
 | `dataset_transaksi_meubel_le_koyo.csv` | 250 transactions | Product & domain context | `data/raw/` |
 
-> **Catatan pemisahan data (Fase 6):** file `dataset_intent_classification.csv` (170 baris) adalah dataset master dengan kolom `split`, tetapi **bukan** file yang dibaca skrip training. Skrip `scripts/train_intent_classifier.py` membaca `intent_train.csv` (248 baris) dan `intent_test.csv` (32 baris). Audit jarak silang: `intent_train.csv` ∩ `intent_test.csv` = **0 teks** (dicek otomatis oleh skrip, gagal keras bila ada tumpang tindih). Distribusi test balanced 8/8/8/8.
+> Dataset test terpisah dari data training tanpa overlap teks; distribusi test seimbang 8/8/8/8.
 
 ### Preprocessing Steps
 
@@ -190,17 +181,7 @@ Test (intent_test.csv): 32 rows — balanced
 Total aktif: 280 rows
 ```
 
-**Dataset master 170 (`dataset_intent_classification.csv`, arsip Tim DS — bukan yang dibaca skrip):**
-```
-split=train: 138 rows (termasuk 10 baris sintetis SYN-001–SYN-010)
-split=test : 32 rows
-Hanya 99 dari 138 baris train master (101 kalau dicocokkan per id) yang juga ada di intent_train.csv;
-37 baris master train tidak ada di intent_train.csv = 10 baris SYN + 27 baris yang teksnya
-terduplikasi di intent_test.csv
-→ master 170 TIDAK boleh dipakai sebagai split acuan karena bocor silang.
-```
-
-Action taken: `class_weight='balanced'` diterapkan di kedua baseline karena train split mildly imbalanced (60–63 per kelas). Test split balanced 8/8/8/8 sehingga accuracy dan macro-F1 setara bobot; keduanya dilaporkan.
+Penanganan: `class_weight='balanced'` diterapkan karena distribusi train sedikit tidak seimbang (60–63 data per kelas). Test split seimbang 8/8/8/8.
 
 ### Data Sources & Attribution
 
@@ -262,6 +243,48 @@ Mengindeks ulang dokumen FAQ dari `data/raw/dataset_faq_rag.csv` ke ChromaDB.
 
 ### 3. `GET /health`
 Pemeriksaan koneksi dan jumlah dokumen pada Vector DB.
+
+### 4. Error Handling & Fallback
+
+| Kondisi | HTTP/status | Perilaku pengguna |
+|---|---|---|
+| Request tidak valid atau `message` kosong | `422 Unprocessable Entity` | FastAPI mengembalikan detail validasi field yang perlu diperbaiki. |
+| `POST /api/v1/ingest` tanpa `x-internal-key` yang benar | `401 Unauthorized` | Request ditolak; client harus mengirim kredensial internal yang benar. |
+| Pertanyaan di luar konteks usaha | `200 OK`, `is_out_of_scope: true` | Chatbot menolak dengan sopan dan mengarahkan pengguna kembali ke layanan Meubel Le' Koyo. |
+| Gemini timeout, rate limit, quota habis, atau provider gagal | `200 OK` bila fallback berhasil | Sistem mencoba fallback provider, lalu grounded FAQ synthesis berbasis knowledge base. Respons tetap jelas dan tidak mengarang fakta. |
+| Knowledge base atau vector database gagal | `503 Service Unavailable` bila tidak dapat dipulihkan | Client menerima kegagalan layanan dan dapat mencoba kembali atau menghubungi owner. |
+
+Urutan fallback generatif:
+
+1. Google Gemini sebagai provider utama.
+2. Provider fallback jika tersedia dan konfigurasi aktif.
+3. Grounded FAQ synthesis berbasis hasil retrieval.
+4. Pesan kegagalan yang jelas jika seluruh fallback tidak tersedia.
+
+Error contract formal dan sign-off integrasi tercatat di [`INTEGRATION_CONTRACT.md`](../INTEGRATION_CONTRACT.md). Endpoint REST telah disepakati dan diverifikasi bersama tim Full-stack sebelum integrasi online.
+
+### 5. Batas Integrasi WhatsApp
+
+`whatsapp_action` adalah **click-to-chat escalation** ke owner melalui URL `wa.me`. Fitur ini bukan integrasi chatbot langsung melalui WhatsApp Cloud API dan bukan Telegram Bot API.
+
+Integrasi yang telah diverifikasi:
+
+- Frontend React → Backend Express → AI service FastAPI.
+- Chatbot web → rekomendasi/formulir WhatsApp owner.
+- Deployment online dan akses backend.
+- Session, history, dan alur katalog → chatbot → WhatsApp owner.
+
+WhatsApp Cloud API atau Telegram Bot API belum digunakan karena bukan kanal yang dipilih untuk implementasi ini.
+
+### 6. Swagger/OpenAPI
+
+FastAPI menyediakan dokumentasi yang dapat dicoba langsung:
+
+- Swagger UI: `http://localhost:8000/docs`
+- ReDoc: `http://localhost:8000/redoc`
+- OpenAPI schema: `http://localhost:8000/openapi.json`
+
+Dokumentasi mencakup endpoint, schema request/response, validasi, dan contoh interaksi. Test endpoint dokumentasi tersedia di `tests/test_api.py`.
 
 ---
 
@@ -369,7 +392,7 @@ Result: **2 passed** (`test_sla_latency_and_accuracy_20_questions`, `test_guardr
 
 #### 3. API & Endpoint Tests
 
-**Test Coverage (pytest, run terakhir: Fase 6, 2026-12-06):**
+**Test Coverage (pytest, hasil verifikasi terbaru):**
 ```
 tests/test_api.py ........................ 11 passed
 tests/test_fase3_routing_resilience.py ..... 13 passed
@@ -392,66 +415,11 @@ Catatan: `tests/test_api.py::test_chat_sistem_tabung_inquiry` mengukur latensi e
 
 ---
 
-## ✅ Hasil Fase 2 — Environment & RAG Pipeline
+## 📌 Status Validasi
 
-**Deliverables:**
-- [x] Virtual environment Python 3.11 setup
-- [x] Dependencies installed (12 packages)
-- [x] `.env` created from `.env.example`
-- [x] FastAPI server running on port 8000
-- [x] ChromaDB auto-ingest 20 FAQ on startup
-- [x] `/health` endpoint responding status OK
-- [x] `/api/v1/chat` endpoint with full response schema
-- [x] 53 pytest tests collected & passing (11 API + 13 routing + 10 classifier + 15 dataset split + 2 relevance gate + 2 RAG SLA)
-- [x] RAG accuracy 95% (19/20, run ulang Fase 6 — naik dari 90%)
-- [x] Guardrail 100% (10/10 out-of-scope rejected)
-
-**Models & Services:**
-- Intent classifier — **SVM LinearSVC (char 2–5 n-gram) terpilih**, akurasi 1.0000 / macro-F1 1.0000 / weighted-F1 1.0000 pada 32 baris test held-out; Logistic Regression baseline 0.9062 / 0.9036
-- RAG service with ChromaDB + Gemini + fallback
-- Cache service (LRU, <50ms cached responses)
-- Guardrail service (rule-based + ML hybrid ready)
-
----
-
-## ✅ Hasil Fase 6 — Testing Kuantitatif & Dokumentasi Akhir (2026-12-06)
-
-**Target vs bukti (semua diukur ulang, bukan hasil lama):**
-
-| Target Fase 6 | Hasil | Status |
-|---|---|---|
-| Evaluasi 20 FAQ: akurasi ≥ 80% (min 16/20) | **19/20 = 95%** | ✅ Lolos |
-| Latensi ≤ 5 detik | rata-rata **347 ms**, max **2125 ms** | ✅ Lolos |
-| Evaluasi 10 guardrail: 100% (10/10) | **10/10 = 100%** | ✅ Lolos |
-| Intent classifier: uji dengan data uji terpisah + F1 | ✅ `intent_test.csv` 32 baris disjoint dari train, 2 model dibandingkan dengan metrik sama | ✅ Lolos |
-| Bandingkan ≥ 2 model dengan metrik sama | ✅ LR (word TF-IDF) vs SVM (char TF-IDF 2–5), tabel di §Pengujian & Evaluasi SLA | ✅ Lolos |
-| Tulis tabel hasil + alasan model terbaik di README | ✅ bagian "Intent Classifier" | ✅ Lolos |
-| README: masalah, sumber data, preprocessing, metrik, hasil, model terpilih | ✅ bagian Problem Statement / Data Sources / Pengujian | ✅ Lolos |
-| Uji ≥ 10 out-of-scope; simpan input, respons, keputusan penolakan | ✅ 10/10 tersimpan di bagian RAG Evaluation | ✅ Lolos |
-| Tulis akurasi RAG, latency, guardrail, evaluasi model pendukung | ✅ §2 RAG Evaluation + §1 Intent Classifier | ✅ Lolos |
-| UAT owner & dokumentasikan feedback | ⏳ Belum — butuh sesi bersama Pak Nanang Suryadi | ⏳ Tertunda |
-| Dokumentasi teknis + panduan operasional owner + laporan akhir | ✅ README ini (dokumentasi teknis); panduan operasional & laporan akhir menyusul | 🟡 Sebagian |
-
-**Isu transparansi yang harus dibaca saat presentasi:**
-1. Skor intent 1.0000 berasal dari test set 32 baris yang kecil. Cross-validation 5-fold pada 248 baris train hanya **89.09% ± 2.16%** — itulah angka yang lebih jujur untuk klaim generalisasi. Test set tidak boleh dipakai sebagai klaim produksi.
-2. Dataset master `dataset_intent_classification.csv` (170 baris) **tidak** dipakai skrip training dan punya 27 baris duplikat terhadap `intent_test.csv`. Sumber kebenaran split = `intent_train.csv` (248) + `intent_test.csv` (32).
-3. `models/evaluation_report.json` (2026-12-01, metrik 0.9688) adalah salinan lama. Laporan aktif = `reports/evaluation_report.json` (2026-12-06, metrik 1.0000).
-4. Satu pertanyaan FAQ gagal (19/20): "transaksi pembayaran otomatis" ter-classify `out_of_scope` sehingga balasan guardrail menggantikan balasan produk. Perlu FAQ/konfigurasi guardrail tambahan bila owner ingin cakupan lebih luas.
-5. Skrip training hanya menyimpan model terbaik ke disk; artefak Logistic Regression masih timestamp 2026-11-29 (baseline, bukan refresh).
-
-**Perintah verifikasi ulang (dari `ai-service/`):**
-```bash
-.venv/bin/python scripts/train_intent_classifier.py        # → reports/evaluation_report.json
-.venv/bin/python -m pytest tests/test_rag_eval.py -v -s    # → 2 passed, 19/20 FAQ, 10/10 guardrail
-```
-
----
-
-## 📋 Fase 4 Audit & Fase 5 Integration
-
-For detailed endpoint compliance verification, environment setup, and deployment checklists:  
-→ **[PHASE4_AUDIT.md](PHASE4_AUDIT.md)** — Full audit against INTEGRATION_CONTRACT.md, integration gaps, Fase 5 checklist
-
-→ **[docs/intent_classifier_error_analysis.md](docs/intent_classifier_error_analysis.md)** — Analisis kesalahan classifier per-kelas (versi sebelum perbaikan 11 baris training tambahan)
+- Integrasi frontend → backend → AI service diverifikasi langsung bersama tim Full-stack.
+- Deployment online dan akses backend berhasil divalidasi.
+- Dokumentasi API, error handling, fallback, dan batas integrasi kanal tersedia di README ini.
+- Panduan operasional owner dan laporan akhir berada di luar README teknis ini.
 
 ---

@@ -8,9 +8,15 @@ from app.config import get_settings
 from app.schemas.chat import ChatRequest, ChatResponse, SourceDocument, WhatsAppAction
 from app.services.product_service import product_service
 from app.core.prompts import (
-    OUT_OF_SCOPE_RESPONSE,
+    ACKNOWLEDGMENT_RESPONSE,
+    FOLLOWUP_GREETING_RESPONSE,
     GREETING_RESPONSE,
+    OUT_OF_SCOPE_RESPONSE,
     PRICE_UNAVAILABLE_RESPONSE,
+    build_contextual_oos_fallback,
+    build_price_fallback,
+    format_oos_prompt,
+    format_price_prompt,
     format_rag_prompt,
 )
 from app.services.cache_service import faq_cache
@@ -27,6 +33,65 @@ PRICE_PATTERN = re.compile(
     r"\brp\.?\s*\d|\b\d+(?:[.,]\d+)?\s*(?:juta|jt|ribu)\b",
     re.IGNORECASE
 )
+
+PRICE_VALUE_PATTERN = re.compile(
+    r"\brp\.?\s*(\d[\d.,]*)(?:\s*(juta|jt|ribu))?|\b(\d+(?:[.,]\d+)?)\s*(juta|jt|ribu)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_price_amounts(text: str) -> set[int]:
+    """Extract normalized rupiah integer amounts from text for anti-hallucination checks."""
+    amounts: set[int] = set()
+    for match in PRICE_VALUE_PATTERN.finditer(text or ""):
+        raw_num = (match.group(1) or match.group(3) or "").strip(".,")
+        unit = (match.group(2) or match.group(4) or "").lower()
+        if not raw_num:
+            continue
+        try:
+            if unit in ("juta", "jt"):
+                amounts.add(int(round(float(raw_num.replace(",", ".")) * 1_000_000)))
+            elif unit == "ribu":
+                amounts.add(int(round(float(raw_num.replace(",", ".")) * 1_000)))
+            else:
+                cleaned = re.sub(r",00$", "", raw_num)
+                digits = re.sub(r"[.,]", "", cleaned)
+                if digits:
+                    amounts.add(int(digits))
+        except ValueError:
+            continue
+    return amounts
+
+
+def contains_unverified_price_nominal(
+    reply: str,
+    verified_docs: List[Dict[str, Any]],
+) -> bool:
+    """Return True if reply mentions any rupiah/price nominal not backed by verified_docs."""
+    if not verified_docs:
+        return bool(PRICE_PATTERN.search(reply or ""))
+
+    reply_amounts = _extract_price_amounts(reply)
+    if not reply_amounts:
+        return False
+
+    allowed_amounts: set[int] = set()
+    for doc in verified_docs:
+        allowed_amounts.update(_extract_price_amounts(get_document_content(doc)))
+
+    return not reply_amounts.issubset(allowed_amounts)
+
+
+def _detect_products_in_text(lower_text: str) -> List[str]:
+    """Detect all product keys mentioned in lower_text, removing overlapping terms."""
+    detected = [
+        term
+        for term, config in PRODUCT_CONFIG.items()
+        if any(alias in lower_text for alias in config["aliases"])
+    ]
+    if "set kamar tidur" in detected:
+        detected = [term for term in detected if term != "tempat tidur"]
+    return detected
 
 
 # Nama produk dan variasi penyebutannya.
@@ -262,10 +327,14 @@ class RAGService:
         start_time = time.perf_counter()
         query = req.message.strip()
         lower_query = query.lower()
+        history_dicts = [
+            {"role": m.role, "content": m.content}
+            for m in req.history[-6:]
+        ]
         products = []
 
         # Step 1: Local Cache Lookup
-        cached_result = faq_cache.get(query)
+        cached_result = faq_cache.get(query, history=history_dicts)
 
         if cached_result:
             latency_ms = int(
@@ -289,8 +358,11 @@ class RAGService:
 
         # 2a. Greeting detection
         if guardrail_service.is_greeting(query):
+            greeting_reply = (
+                FOLLOWUP_GREETING_RESPONSE if history_dicts else GREETING_RESPONSE
+            )
             response_data = {
-                "reply": GREETING_RESPONSE,
+                "reply": greeting_reply,
                 "intent": "greeting",
                 "is_out_of_scope": False,
                 "sources": [],
@@ -301,15 +373,48 @@ class RAGService:
                 }
             }
 
-            faq_cache.set(query, response_data)
+            faq_cache.set(query, response_data, history=history_dicts)
 
             latency_ms = int(
                 (time.perf_counter() - start_time) * 1000
             )
 
             return ChatResponse(
-                reply=GREETING_RESPONSE,
+                reply=greeting_reply,
                 intent="greeting",
+                is_out_of_scope=False,
+                sources=[],
+                whatsapp_action=WhatsAppAction(
+                    **response_data["whatsapp_action"]
+                ),
+                cached=False,
+                latency_ms=latency_ms
+            )
+
+        # 2a-bis. Polite acknowledgment mid-session
+        if history_dicts and guardrail_service.is_acknowledgment(query):
+            ack_intent = guardrail_service.infer_history_intent(history_dicts)
+            response_data = {
+                "reply": ACKNOWLEDGMENT_RESPONSE,
+                "intent": ack_intent,
+                "is_out_of_scope": False,
+                "sources": [],
+                "whatsapp_action": {
+                    "recommended": False,
+                    "phone": None,
+                    "url": None
+                }
+            }
+
+            faq_cache.set(query, response_data, history=history_dicts)
+
+            latency_ms = int(
+                (time.perf_counter() - start_time) * 1000
+            )
+
+            return ChatResponse(
+                reply=ACKNOWLEDGMENT_RESPONSE,
+                intent=ack_intent,
                 is_out_of_scope=False,
                 sources=[],
                 whatsapp_action=WhatsAppAction(
@@ -341,7 +446,7 @@ class RAGService:
                 "whatsapp_action": whatsapp_action.model_dump()
             }
 
-            faq_cache.set(query, response_data)
+            faq_cache.set(query, response_data, history=history_dicts)
 
             latency_ms = int(
                 (time.perf_counter() - start_time) * 1000
@@ -358,9 +463,13 @@ class RAGService:
             )
 
         # 2c. Hard out-of-scope protection
+        is_hard_oos = False
+        is_contextual_followup = False
+
         if guardrail_service.is_hard_out_of_scope(query):
             intent = "out_of_scope"
             is_out_of_scope = True
+            is_hard_oos = True
 
         # 2d. Installment detection
         elif guardrail_service.is_tabung_question(query):
@@ -385,11 +494,33 @@ class RAGService:
                     guardrail_service.classify_intent(query)
                 )
 
+        # Treat ambiguous/clarification follow-ups in an active session as in-scope
+        # unless the query explicitly matches hard out-of-scope topics.
+        if is_out_of_scope and not is_hard_oos and history_dicts:
+            is_out_of_scope = False
+            is_contextual_followup = True
+            intent = guardrail_service.infer_history_intent(history_dicts)
+
         # 2f. Handle ALL out-of-scope questions before retrieval.
-        # Both hard and soft out-of-scope must stop here.
+        # Both hard and first-turn soft out-of-scope stop here with contextual refusal.
         if is_out_of_scope:
+            fallback_oos = build_contextual_oos_fallback(
+                query,
+                has_history=bool(history_dicts)
+            )
+            oos_prompt = format_oos_prompt(
+                query,
+                has_history=bool(history_dicts)
+            )
+            oos_reply = gemini_service.generate_oos_response(
+                prompt=oos_prompt,
+                fallback_reply=fallback_oos
+            )
+            if "meubel le' koyo" not in oos_reply.lower() or len(oos_reply.strip()) < 20:
+                oos_reply = fallback_oos
+
             response_data = {
-                "reply": OUT_OF_SCOPE_RESPONSE,
+                "reply": oos_reply,
                 "intent": "out_of_scope",
                 "is_out_of_scope": True,
                 "sources": [],
@@ -400,7 +531,7 @@ class RAGService:
                 }
             }
 
-            faq_cache.set(query, response_data)
+            faq_cache.set(query, response_data, history=history_dicts)
 
             latency_ms = int(
                 (time.perf_counter() - start_time) * 1000
@@ -436,31 +567,27 @@ class RAGService:
         )
 
         if is_price_query:
-            # Detect every product mentioned in the question.
-            query_products = [
-                term
-                for term, config in PRODUCT_CONFIG.items()
-                if any(
-                    alias in lower_query
-                    for alias in config["aliases"]
-                )
-            ]
+            # Detect every product mentioned in the question; if omitted mid-session,
+            # resolve from the most recent message in history that named a product.
+            query_products = _detect_products_in_text(lower_query)
+            custom_context_text = lower_query
 
-            # Remove overlapping product matches.
-            if "set kamar tidur" in query_products:
-                query_products = [
-                    term for term in query_products
-                    if term != "tempat tidur"
-                ]
+            if not query_products and history_dicts:
+                for msg in reversed(history_dicts):
+                    hist_lower = msg.get("content", "").lower()
+                    hist_products = _detect_products_in_text(hist_lower)
+                    if hist_products:
+                        query_products = hist_products
+                        custom_context_text = f"{hist_lower} {lower_query}"
+                        break
 
             # If the customer asks for a price but does not mention
-            # a product, do not guess which product they mean.
+            # a product even in recent history, ask naturally without guessing.
             if not query_products:
-                reply = (
-                    "Boleh diinformasikan produk yang ingin ditanyakan "
-                    "harganya, Mas/Mbak? Misalnya lemari, meja, kursi, "
-                    "atau kitchen set. Nanti saya bantu cek informasi "
-                    "harga yang tersedia."
+                reply = build_price_fallback(
+                    [],
+                    is_custom_query=False,
+                    has_history=bool(history_dicts),
                 )
 
                 whatsapp_action = build_whatsapp_action(
@@ -476,7 +603,7 @@ class RAGService:
                     "whatsapp_action": whatsapp_action.model_dump()
                 }
 
-                faq_cache.set(query, response_data)
+                faq_cache.set(query, response_data, history=history_dicts)
 
                 latency_ms = int(
                     (time.perf_counter() - start_time) * 1000
@@ -507,53 +634,67 @@ class RAGService:
                     for doc in matching_docs:
                         all_price_documents[doc["id_faq"]] = doc
 
-            # Build a separate answer for each requested product.
-            reply_parts = []
-
-            for product_term in query_products:
-                config = PRODUCT_CONFIG[product_term]
-                doc = product_results.get(product_term)
-
-                if doc:
-                    reply_parts.append(
-                        f"{doc['topik']}:\n{doc['jawaban']}"
-                    )
-                else:
-                    reply_parts.append(
-                        f"{config['label'].capitalize()}: "
-                        "untuk produk ini, belum menemukan harga pasti "
-                        "di FAQ kami. Harga dapat dikonfirmasi "
-                        "langsung kepada Pak Nanang Suryadi."
-                    )
-
-            reply = (
-                "Berikut informasi harga produk yang ditanyakan, "
-                "Mas/Mbak:\n\n"
-                + "\n\n".join(reply_parts)
-            )
-
-            # Recommend WhatsApp if at least one product price
-            # is not available in the FAQ.
-            has_unavailable_price = any(
-                product_term not in product_results
+            product_price_findings = [
+                {
+                    "term": product_term,
+                    "label": PRODUCT_CONFIG[product_term]["label"],
+                    "doc": product_results.get(product_term),
+                }
                 for product_term in query_products
+            ]
+
+            has_unavailable_price = any(
+                item["doc"] is None
+                for item in product_price_findings
             )
 
-            if has_unavailable_price:
-                reply += (
-                    "\n\nUntuk memastikan harga produk yang belum "
-                    "tercantum, silakan hubungi Pak Nanang Suryadi "
-                    "melalui WhatsApp."
+            is_custom_query = (
+                intent == "custom_order"
+                or any(
+                    kw in custom_context_text
+                    for kw in ("custom", "nempa", "plafon", "pesanan khusus", "ukuran sendiri")
                 )
+            )
+
+            extra_context_parts = []
+            if has_unavailable_price and is_custom_query:
+                for doc in vector_store.search(custom_context_text, top_k=2):
+                    if doc.get("score", 0.0) >= settings.similarity_threshold:
+                        if not PRICE_PATTERN.search(get_document_content(doc)):
+                            extra_context_parts.append(
+                                f"[{doc['id_faq']} - {doc['topik']}] {doc['jawaban']}"
+                            )
+            extra_context = "\n".join(extra_context_parts)
+
+            fallback_price_reply = build_price_fallback(
+                product_price_findings,
+                is_custom_query=is_custom_query,
+                has_history=bool(history_dicts),
+            )
+
+            price_prompt = format_price_prompt(
+                user_query=query,
+                product_price_findings=product_price_findings,
+                extra_context=extra_context,
+                intent=intent,
+                chat_history=history_dicts,
+            )
+
+            reply = gemini_service.generate_price_response(
+                prompt=price_prompt,
+                fallback_reply=fallback_price_reply,
+            )
+
+            verified_price_docs = list(all_price_documents.values())
+            if contains_unverified_price_nominal(reply, verified_price_docs):
+                reply = fallback_price_reply
 
             whatsapp_action = build_whatsapp_action(
                 query,
-                recommended=has_unavailable_price
+                recommended=(has_unavailable_price or is_custom_query)
             )
 
-            source_docs = build_source_documents(
-                list(all_price_documents.values())
-            )
+            source_docs = build_source_documents(verified_price_docs)
 
             response_data = {
                 "reply": reply,
@@ -564,7 +705,7 @@ class RAGService:
                 "whatsapp_action": whatsapp_action.model_dump()
             }
 
-            faq_cache.set(query, response_data)
+            faq_cache.set(query, response_data, history=history_dicts)
 
             latency_ms = int(
                 (time.perf_counter() - start_time) * 1000
@@ -582,8 +723,21 @@ class RAGService:
             )
 
         # Step 4: Normal Knowledge Retrieval for non-price questions
+        retrieval_query = query
+        if is_contextual_followup and history_dicts:
+            last_user_msg = next(
+                (
+                    msg.get("content", "").strip()
+                    for msg in reversed(history_dicts)
+                    if msg.get("role") == "user" and msg.get("content", "").strip()
+                ),
+                "",
+            )
+            if last_user_msg:
+                retrieval_query = f"{last_user_msg} {query}"
+
         retrieved_raw = vector_store.search(
-            query,
+            retrieval_query,
             top_k=settings.similarity_top_k
         )
 
@@ -593,7 +747,7 @@ class RAGService:
         ]
 
         filtered_sources = rerank_sources(
-            query,
+            retrieval_query,
             filtered_sources
         )
 
@@ -619,11 +773,6 @@ class RAGService:
         context_str = "\n\n".join(context_parts)
 
         # Step 5: Prompt Construction & LLM Generation
-        history_dicts = [
-            {"role": m.role, "content": m.content}
-            for m in req.history[-6:]
-        ]
-
         prompt = format_rag_prompt(
             query,
             context_str,
@@ -634,7 +783,10 @@ class RAGService:
         reply = gemini_service.generate_chat_response(
             prompt=prompt,
             retrieved_sources=filtered_sources,
-            chat_history=history_dicts
+            chat_history=history_dicts,
+            intent=intent,
+            user_query=query,
+            is_contextual_followup=is_contextual_followup,
         )
 
         # Step 6: WhatsApp Action Link
@@ -667,7 +819,7 @@ class RAGService:
             "sources": source_docs,
             "products": products,
             "whatsapp_action": whatsapp_action.model_dump()
-        })
+        }, history=history_dicts)
 
         return ChatResponse(
             reply=reply,

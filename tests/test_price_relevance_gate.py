@@ -1,6 +1,7 @@
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.services.rag_service import PRICE_PATTERN
 from app.services.vector_store import vector_store
 from app.services.cache_service import faq_cache
 
@@ -35,7 +36,8 @@ def test_price_query_rejects_unrelated_sources(monkeypatch):
     assert response.status_code == 200
     data = response.json()
     assert data["sources"] == []
-    assert "belum menemukan harga pasti" in data["reply"]
+    assert PRICE_PATTERN.search(data["reply"]) is None
+    assert "Pak Nanang Suryadi" in data["reply"]
     assert data["whatsapp_action"]["recommended"] is True
     assert data["whatsapp_action"]["url"].startswith("https://wa.me/")
 

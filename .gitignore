@@ -11,3 +11,6 @@ chroma_db/
 graphify-out/
 models/
 *.pkl
+docs/
+
+
