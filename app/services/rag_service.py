@@ -262,10 +262,14 @@ class RAGService:
         start_time = time.perf_counter()
         query = req.message.strip()
         lower_query = query.lower()
+        history_dicts = [
+            {"role": m.role, "content": m.content}
+            for m in req.history[-6:]
+        ]
         products = []
 
         # Step 1: Local Cache Lookup
-        cached_result = faq_cache.get(query)
+        cached_result = faq_cache.get(query, history=history_dicts)
 
         if cached_result:
             latency_ms = int(
@@ -301,7 +305,7 @@ class RAGService:
                 }
             }
 
-            faq_cache.set(query, response_data)
+            faq_cache.set(query, response_data, history=history_dicts)
 
             latency_ms = int(
                 (time.perf_counter() - start_time) * 1000
@@ -341,7 +345,7 @@ class RAGService:
                 "whatsapp_action": whatsapp_action.model_dump()
             }
 
-            faq_cache.set(query, response_data)
+            faq_cache.set(query, response_data, history=history_dicts)
 
             latency_ms = int(
                 (time.perf_counter() - start_time) * 1000
@@ -400,7 +404,7 @@ class RAGService:
                 }
             }
 
-            faq_cache.set(query, response_data)
+            faq_cache.set(query, response_data, history=history_dicts)
 
             latency_ms = int(
                 (time.perf_counter() - start_time) * 1000
@@ -476,7 +480,7 @@ class RAGService:
                     "whatsapp_action": whatsapp_action.model_dump()
                 }
 
-                faq_cache.set(query, response_data)
+                faq_cache.set(query, response_data, history=history_dicts)
 
                 latency_ms = int(
                     (time.perf_counter() - start_time) * 1000
@@ -564,7 +568,7 @@ class RAGService:
                 "whatsapp_action": whatsapp_action.model_dump()
             }
 
-            faq_cache.set(query, response_data)
+            faq_cache.set(query, response_data, history=history_dicts)
 
             latency_ms = int(
                 (time.perf_counter() - start_time) * 1000
@@ -619,11 +623,6 @@ class RAGService:
         context_str = "\n\n".join(context_parts)
 
         # Step 5: Prompt Construction & LLM Generation
-        history_dicts = [
-            {"role": m.role, "content": m.content}
-            for m in req.history[-6:]
-        ]
-
         prompt = format_rag_prompt(
             query,
             context_str,
@@ -667,7 +666,7 @@ class RAGService:
             "sources": source_docs,
             "products": products,
             "whatsapp_action": whatsapp_action.model_dump()
-        })
+        }, history=history_dicts)
 
         return ChatResponse(
             reply=reply,

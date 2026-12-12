@@ -1,12 +1,16 @@
-import time
+import hashlib
+import json
 import re
-from typing import Optional, Dict, Any
+import time
+from typing import Any, Dict, Optional, Sequence
 
 class FAQCacheService:
     """
     Local in-memory cache for repeated FAQ queries.
     Saves LLM tokens and delivers sub-50ms latency.
     """
+    HISTORY_WINDOW = 6
+
     def __init__(self, max_size: int = 500, ttl_seconds: int = 3600 * 24):
         self.max_size = max_size
         self.ttl_seconds = ttl_seconds
@@ -19,8 +23,29 @@ class FAQCacheService:
         q = re.sub(r'[^\w\s]', '', q)
         return re.sub(r'\s+', ' ', q)
 
-    def get(self, query: str) -> Optional[Dict[str, Any]]:
-        key = self.normalize_key(query)
+    @classmethod
+    def build_key(cls, query: str, history: Optional[Sequence[Any]] = None) -> str:
+        normalized_query = cls.normalize_key(query)
+        if not history:
+            return normalized_query
+
+        normalized_history = []
+        for msg in history[-cls.HISTORY_WINDOW:]:
+            if isinstance(msg, dict):
+                role = str(msg.get("role", "")).strip().lower()
+                content = str(msg.get("content", ""))
+            else:
+                role = str(getattr(msg, "role", "")).strip().lower()
+                content = str(getattr(msg, "content", ""))
+            normalized_history.append([role, cls.normalize_key(content)])
+
+        digest = hashlib.sha256(
+            json.dumps(normalized_history, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()[:16]
+        return f"{normalized_query}::ctx:{digest}"
+
+    def get(self, query: str, history: Optional[Sequence[Any]] = None) -> Optional[Dict[str, Any]]:
+        key = self.build_key(query, history)
         entry = self._cache.get(key)
         if not entry:
             return None
@@ -32,8 +57,8 @@ class FAQCacheService:
 
         return entry["data"]
 
-    def set(self, query: str, data: Dict[str, Any]) -> None:
-        key = self.normalize_key(query)
+    def set(self, query: str, data: Dict[str, Any], history: Optional[Sequence[Any]] = None) -> None:
+        key = self.build_key(query, history)
         # Simple FIFO eviction if capacity exceeded
         # ponytail: in-memory dict eviction; upgrade to Redis if multiple workers
         if len(self._cache) >= self.max_size:
