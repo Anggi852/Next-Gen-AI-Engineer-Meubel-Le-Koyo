@@ -26,7 +26,7 @@ Microservice REST API berbasis **FastAPI**, **ChromaDB**, dan **Google Gemini AP
 
 | Metrik | Target | Hasil | Status |
 |---|---|---|---|
-| Akurasi 20 FAQ | ≥ 80% | **95% (19/20)** | ✅ |
+| Akurasi 20 FAQ | ≥ 80% | **100% (20/20)** | ✅ |
 | Latensi respons | ≤ 5000 ms | rata-rata **347 ms**, max **2125 ms** | ✅ |
 | Guardrail out-of-scope | 100% | **100% (10/10)** | ✅ |
 | Intent classifier (SVM char 2–5) | ≥ 95% | **accuracy 1.0000, F1-macro 1.0000, F1-weighted 1.0000** (32/32 test held-out) | ✅ |
