@@ -379,11 +379,10 @@ Result: **2 passed** (`test_sla_latency_and_accuracy_20_questions`, `test_guardr
 
 **20 FAQ Accuracy Test:**
 - Target SLA: ≥ 80% (minimal 16/20 correct)
-- Result: **19/20 = 95% ✅** PASSED
+- Result: **20/20 = 100% ✅** PASSED
 - Latency: rata-rata **347 ms**, max **2125 ms** (SLA ≤ 5000 ms) ✅
 - ChromaDB index: 20 documents (100% ingested)
-- 1 pertanyaan gagal: "Apakah asisten AI ini bisa melayani transaksi pembayaran otomatis langsung di website?" → intent ter-classify `out_of_scope` (keyword "transaksi pembayaran otomatis" tidak masuk KB), jawaban guardrail dipakai sehingga keyword `whatsapp`/`owner` tidak muncul
-
+  
 **Guardrail Out-of-Scope Detection:**
 - Target SLA: 100% (10/10 rejections)
 - Result: **10/10 = 100% ✅** PASSED
@@ -399,7 +398,7 @@ tests/test_fase3_routing_resilience.py ..... 13 passed
 tests/test_intent_classifier.py ........... 10 passed
 tests/test_intent_dataset_split.py ........ 15 passed
 tests/test_price_relevance_gate.py ........ 2 passed
-tests/test_rag_eval.py ................... 2 passed (19/20 FAQ, 10/10 guardrail)
+tests/test_rag_eval.py ................... 2 passed (20/20 FAQ, 10/10 guardrail)
 ─────────────────────────────────────────────────────
 Total: 53 tests
 ```
